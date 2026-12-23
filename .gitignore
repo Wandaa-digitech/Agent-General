@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+.claude/worktrees/
+.codex/
+node_modules/
+*.log
+__pycache__/
+.venv/
+
+# 运行数据库和生成的报告
+/local_data/
