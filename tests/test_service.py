@@ -202,6 +202,23 @@ class TaskServiceTest(TempDirTestCase):
         self.assertEqual((task.status, task.report_name), (TaskStatus.FAILED, None))
         self.assertEqual(self.report_files(), [])
 
+    def test_cancel_overlapping_a_failed_write_leaves_no_partial_report(self):
+        service = self.service()
+        task_id = self.preview(service)
+
+        def cancelled_then_disk_full(path, *args, **kwargs):
+            # 写入句柄未关闭时，取消方在 Windows 上删不掉临时文件。
+            with path.open("w", encoding="utf-8") as handle:
+                handle.write("残缺报告")
+                self.service().cancel(task_id)
+            raise OSError("disk full")
+
+        with mock.patch.object(Path, "write_text", cancelled_then_disk_full):
+            with self.assertRaisesRegex(StorageError, "无法写入报告"):
+                service.confirm(task_id)
+        self.assertEqual(service.get(task_id).status, TaskStatus.CANCELLED)
+        self.assertEqual(self.report_files(), [])
+
     def test_unexpected_error_is_recorded_without_its_message(self):
         hook = mock.Mock(side_effect=RuntimeError("secret row"))
         service = self.service(executor=HookedExecutor(hook))

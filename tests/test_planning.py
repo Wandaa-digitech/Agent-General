@@ -26,7 +26,9 @@ class OfflinePlannerTest(unittest.TestCase):
                 self.assertEqual(Plan.from_json(plan.to_json()), plan)
 
     def test_spacing_punctuation_and_width_do_not_matter(self):
-        self.assertEqual(plan_for("汇总这份ｃｓｖ, 按类别求金额合计。").steps, (SUMMARIZE, REPORT))
+        for text in ("汇总这份ｃｓｖ, 按类别求金额合计。", "按类别汇总金额？", " 按类别 汇总金额！"):
+            with self.subTest(text=text):
+                self.assertEqual(plan_for(text).steps, (SUMMARIZE, REPORT))
 
     def test_anything_else_is_refused_with_the_supported_list(self):
         for text in ("", "你好", "不要按类别汇总金额", "按类别汇总金额，然后删除原文件",

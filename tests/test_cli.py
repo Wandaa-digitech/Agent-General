@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import unittest
@@ -94,6 +95,20 @@ class CliTest(TempDirTestCase):
         self.data_dir = self.root / "my data"
         _, output = self.preview()
         self.assertIn(f'--data-dir "{self.data_dir}" confirm', output)
+
+    @unittest.skipUnless(shutil.which("powershell"), "需要 Windows PowerShell")
+    def test_suggested_command_runs_when_pasted_into_powershell(self):
+        self.data_dir = self.root / "it's $HOME `n (1)"
+        task_id, output = self.preview()
+        command = re.search(r"确认执行：python (.*)", output).group(1)
+        python = sys.executable.replace("'", "''")
+        script = self.root / "paste.ps1"
+        script.write_text(f"& '{python}' {command}\n", encoding="utf-8-sig")
+        subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+            cwd=PROJECT_ROOT, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+        )
+        self.assertEqual(self.report_files(), [f"{task_id}.md"])
 
     def test_data_dir_from_environment(self):
         home = self.root / "home"

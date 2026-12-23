@@ -15,7 +15,7 @@ SUPPORTED_INSTRUCTIONS = (
     "按类别汇总金额",
 )
 
-_IGNORED = re.compile(r"[\s,.;!、。]+")
+_IGNORED = re.compile(r"[\s,.;!?、。]+")
 
 
 def _normalize(text: str) -> str:

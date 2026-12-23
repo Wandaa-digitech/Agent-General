@@ -1,9 +1,11 @@
 import unittest
 from decimal import Decimal, localcontext
 from pathlib import Path
+from unittest import mock
 
 from agent_general.errors import InputError, InvalidPlan
 from agent_general.source import SourceFile
+from agent_general.tools import csv_summary
 from agent_general.tools.csv_summary import CsvSummarizeTool
 from tests.helpers import SAMPLE_CSV
 
@@ -79,6 +81,25 @@ class CsvSummaryTest(unittest.TestCase):
         result = summarize('category,amount\n\n"A\nx",1\nB,bad\n')
         self.assertEqual(result.blank_rows, 1)
         self.assertEqual(issues(result), [(5, "金额无效")])
+
+    def test_only_truly_empty_lines_are_skipped(self):
+        result = summarize('category,amount\n\n""\n"  "\n  \nA,1\n')
+        self.assertEqual(result.blank_rows, 1)
+        self.assertEqual([line for line, _ in issues(result)], [3, 4, 5])
+
+    def test_long_fields_do_not_abort_the_summary(self):
+        long = "9" * 200_000
+        result = summarize(f"category,amount,note\nA,1,{long}\nA,{long},x\n")
+        self.assertEqual(result.total, 1)
+        self.assertEqual(issues(result), [(3, "金额无效")])
+
+    def test_report_size_is_bounded(self):
+        with mock.patch.object(csv_summary, "MAX_REPORT_ROWS", 2):
+            summarize("category,amount\nA,1\nB,1\nA,1\n,1\n,1\n")
+            with self.assertRaisesRegex(InputError, "异常行超过 2 条"):
+                summarize("category,amount\n,1\n,1\n,1\n")
+            with self.assertRaisesRegex(InputError, "类别超过 2 个"):
+                summarize("category,amount\nA,1\nB,1\nC,1\n")
 
     def test_categories_are_sorted_regardless_of_input_order(self):
         first = summarize("category,amount\nB,1\nA,1\n乙,1\n甲,1\n")

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
-import subprocess
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -208,6 +208,15 @@ def _local_time(value: str) -> str:
 
 
 def _command(data_dir: Optional[Path], *words: str) -> str:
-    """给出可直接复制的命令；使用了自定义数据目录时一并带上。"""
+    """给出可直接复制到 PowerShell 的命令；使用了自定义数据目录时一并带上。"""
     options = ["--data-dir", str(data_dir)] if data_dir else []
-    return f"{_PROGRAM} {subprocess.list2cmdline([*options, *words])}"
+    return " ".join([_PROGRAM, *map(_powershell_quote, [*options, *words])])
+
+
+def _powershell_quote(text: str) -> str:
+    if re.fullmatch(r"[\w:\\/.-]+", text):
+        return text
+    if not re.search(r"[$`\"“”„]", text):
+        return f'"{text}"'  # cmd 也能识别双引号
+    # 单引号内不展开变量。PowerShell 把弯引号也当作单引号，需一并写成两个。
+    return "'" + re.sub(r"(['‘’‚‛])", r"\1\1", text) + "'"

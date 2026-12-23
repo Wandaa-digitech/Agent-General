@@ -10,13 +10,16 @@ from decimal import Context, Decimal, Inexact
 from typing import Any, Iterator, Mapping
 
 from agent_general.errors import InputError, InvalidPlan
-from agent_general.source import SourceFile
+from agent_general.source import MAX_INPUT_BYTES, SourceFile
 from agent_general.text import visible
 from agent_general.tools.base import Artifacts
 
 # 只接受 ASCII 数字的普通写法。Decimal 本身还接受 1e5、NaN、1_000 和全角数字，这里一律视为无效。
 _AMOUNT = re.compile(r"[+-]?[0-9]{1,18}(?:\.[0-9]{1,6})?")
 _MIN_SCALE = 2
+
+# 异常清单和分类小计各自的条数上限，避免内存和报告随异常文件无限增长。
+MAX_REPORT_ROWS = 100_000
 
 
 @dataclass(frozen=True)
@@ -59,6 +62,8 @@ def _decode(source: SourceFile) -> str:
 
 def _records(text: str) -> Iterator[tuple[int, list[str]]]:
     """逐条返回（起始行号，字段）。字段内可以换行，因此行号取记录的第一行。"""
+    # 解析器默认限制单个字段 131072 字符。文件大小已有上限，字段不再另设更小的限制。
+    csv.field_size_limit(MAX_INPUT_BYTES)
     reader = csv.reader(io.StringIO(text, newline=""), strict=True)
     while True:
         start = reader.line_num + 1
@@ -85,6 +90,22 @@ def _locate_columns(header: list[str], params: Mapping[str, Any]) -> tuple[int, 
     return names.index(wanted[0]), names.index(wanted[1])
 
 
+def _row_problems(
+    row: list[str], column_count: int, group_index: int, value_index: int
+) -> list[str]:
+    if len(row) != column_count:
+        return [f"列数不符（应为 {column_count} 列，实为 {len(row)} 列）"]
+    problems = []
+    if not row[group_index].strip():
+        problems.append("缺少类别")
+    amount = row[value_index].strip()
+    if not amount:
+        problems.append("缺少金额")
+    elif not _AMOUNT.fullmatch(amount):
+        problems.append("金额无效")
+    return problems
+
+
 class CsvSummarizeTool:
     name = "csv.summarize"
     requires = frozenset({"source"})
@@ -105,7 +126,8 @@ class CsvSummarizeTool:
             f"按 {group_by} 列分组，对 {value} 列求和，使用十进制精确计算。",
             "金额只接受普通数字，如 10.10、-3、+0.5；整数最多 18 位，小数最多 6 位。",
             "缺少类别、缺少金额、金额无效或列数不符的行列为异常，不计入合计。",
-            "忽略类别和金额首尾的空白；完全空白的行跳过并单独计数。",
+            "忽略类别和金额首尾的空白；没有任何字符的空行跳过并单独计数。",
+            f"异常行或类别超过 {MAX_REPORT_ROWS} 时停止，不生成报告。",
         ]
 
     def preflight(self, artifacts: Artifacts, params: Mapping[str, Any]) -> None:
@@ -126,29 +148,27 @@ class CsvSummarizeTool:
         scale = _MIN_SCALE
 
         for line, row in records:
-            if not any(field.strip() for field in row) and len(row) <= 1:
+            if not row:
                 blank_rows += 1
                 continue
-            if len(row) != len(header):
-                issues.append(
-                    RowIssue(line, f"列数不符（应为 {len(header)} 列，实为 {len(row)} 列）")
-                )
-                continue
-            category, raw_amount = row[group_index].strip(), row[value_index].strip()
-            reasons = []
-            if not category:
-                reasons.append("缺少类别")
-            if not raw_amount:
-                reasons.append("缺少金额")
-            elif not _AMOUNT.fullmatch(raw_amount):
-                reasons.append("金额无效")
+            reasons = _row_problems(row, len(header), group_index, value_index)
             if reasons:
                 issues.append(RowIssue(line, "；".join(reasons)))
+                if len(issues) > MAX_REPORT_ROWS:
+                    raise InputError(
+                        f"异常行超过 {MAX_REPORT_ROWS} 条，已停止处理。请检查分隔符是否为英文逗号、"
+                        "各行列数是否与表头一致；若数据无误，请拆分文件后重新预览。"
+                    )
                 continue
-            amount = Decimal(raw_amount)
+            category, amount = row[group_index].strip(), Decimal(row[value_index].strip())
             scale = max(scale, -amount.as_tuple().exponent)
             amounts[category] = context.add(amounts.get(category, Decimal(0)), amount)
             counts[category] = counts.get(category, 0) + 1
+            if len(amounts) > MAX_REPORT_ROWS:
+                raise InputError(
+                    f"类别超过 {MAX_REPORT_ROWS} 个，已停止处理。请检查类别列是否正确；"
+                    "若数据无误，请拆分文件后重新预览。"
+                )
 
         total = Decimal(0)
         for amount in amounts.values():

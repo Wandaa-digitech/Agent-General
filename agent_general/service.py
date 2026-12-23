@@ -152,8 +152,11 @@ class TaskService:
             raise StorageError(
                 f"无法写入报告：{final}。请检查磁盘空间和写入权限后重新预览。"
             ) from exc
+        finally:
+            # 写入方负责清理自己的临时文件：取消方在 Windows 上可能因文件占用而删不掉。
+            with suppress(OSError):
+                temp.unlink(missing_ok=True)
         if not published:
-            self._discard_files(task_id)
             raise InvalidState("任务在执行过程中被取消，未生成报告。")
 
     def _abandon(self, task_id: str, error: str) -> None:
