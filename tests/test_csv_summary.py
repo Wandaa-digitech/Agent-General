@@ -1,3 +1,4 @@
+import csv
 import unittest
 from decimal import Decimal, localcontext
 from pathlib import Path
@@ -92,6 +93,22 @@ class CsvSummaryTest(unittest.TestCase):
         result = summarize(f"category,amount,note\nA,1,{long}\nA,{long},x\n")
         self.assertEqual(result.total, 1)
         self.assertEqual(issues(result), [(3, "金额无效")])
+
+    def test_overlong_category_is_flagged_and_kept_out_of_the_report(self):
+        longest = "类" * 200
+        result = summarize(f"category,amount\n {longest} ,1\n{longest}别,2\n{longest}别,abc\n")
+        self.assertEqual(subtotals(result), {longest: "1"})
+        self.assertEqual(issues(result), [(3, "类别过长"), (4, "类别过长；金额无效")])
+
+    def test_shared_csv_field_limit_is_restored(self):
+        self.addCleanup(csv.field_size_limit, csv.field_size_limit(1000))
+        long = "x" * 5000
+        summarize(f"category,amount,note\nA,1,{long}\n")
+        self.assertEqual(csv.field_size_limit(), 1000)
+        for content in ("category\nA\n", 'category,amount\n"A,1\n'):
+            with self.subTest(content=content), self.assertRaises(InputError):
+                summarize(content)
+            self.assertEqual(csv.field_size_limit(), 1000)
 
     def test_report_size_is_bounded(self):
         with mock.patch.object(csv_summary, "MAX_REPORT_ROWS", 2):

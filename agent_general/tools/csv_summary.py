@@ -5,6 +5,8 @@ from __future__ import annotations
 import csv
 import io
 import re
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Context, Decimal, Inexact
 from typing import Any, Iterator, Mapping
@@ -20,6 +22,10 @@ _MIN_SCALE = 2
 
 # 异常清单和分类小计各自的条数上限，避免内存和报告随异常文件无限增长。
 MAX_REPORT_ROWS = 100_000
+# 类别名会写进报告，必须限制长度；不进报告的列不受此限制。
+MAX_CATEGORY_CHARS = 200
+
+_FIELD_LIMIT_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -46,6 +52,20 @@ class CsvSummary:
     """小计和总计统一显示的小数位数，足以精确表示每一笔金额。"""
 
 
+@contextmanager
+def _long_fields_allowed() -> Iterator[None]:
+    """解析期间放宽单个字段 131072 字符的默认限制，文件大小已另有上限。
+
+    该限制由整个进程共用，因此用完必须恢复；加锁避免并行任务互相覆盖。
+    """
+    with _FIELD_LIMIT_LOCK:
+        previous = csv.field_size_limit(MAX_INPUT_BYTES)
+        try:
+            yield
+        finally:
+            csv.field_size_limit(previous)
+
+
 def _decode(source: SourceFile) -> str:
     try:
         text = source.data.decode("utf-8-sig")
@@ -62,8 +82,6 @@ def _decode(source: SourceFile) -> str:
 
 def _records(text: str) -> Iterator[tuple[int, list[str]]]:
     """逐条返回（起始行号，字段）。字段内可以换行，因此行号取记录的第一行。"""
-    # 解析器默认限制单个字段 131072 字符。文件大小已有上限，字段不再另设更小的限制。
-    csv.field_size_limit(MAX_INPUT_BYTES)
     reader = csv.reader(io.StringIO(text, newline=""), strict=True)
     while True:
         start = reader.line_num + 1
@@ -96,8 +114,11 @@ def _row_problems(
     if len(row) != column_count:
         return [f"列数不符（应为 {column_count} 列，实为 {len(row)} 列）"]
     problems = []
-    if not row[group_index].strip():
+    category = row[group_index].strip()
+    if not category:
         problems.append("缺少类别")
+    elif len(category) > MAX_CATEGORY_CHARS:
+        problems.append("类别过长")
     amount = row[value_index].strip()
     if not amount:
         problems.append("缺少金额")
@@ -125,15 +146,18 @@ class CsvSummarizeTool:
         return [
             f"按 {group_by} 列分组，对 {value} 列求和，使用十进制精确计算。",
             "金额只接受普通数字，如 10.10、-3、+0.5；整数最多 18 位，小数最多 6 位。",
-            "缺少类别、缺少金额、金额无效或列数不符的行列为异常，不计入合计。",
+            f"类别名最长 {MAX_CATEGORY_CHARS} 个字符。",
+            "缺少类别、类别过长、缺少金额、金额无效或列数不符的行列为异常，不计入合计。",
             "忽略类别和金额首尾的空白；没有任何字符的空行跳过并单独计数。",
             f"异常行或类别超过 {MAX_REPORT_ROWS} 时停止，不生成报告。",
         ]
 
+    @_long_fields_allowed()
     def preflight(self, artifacts: Artifacts, params: Mapping[str, Any]) -> None:
         _, header = next(_records(_decode(artifacts["source"])))
         _locate_columns(header, params)
 
+    @_long_fields_allowed()
     def run(self, artifacts: Artifacts, params: Mapping[str, Any]) -> CsvSummary:
         records = _records(_decode(artifacts["source"]))
         _, header = next(records)

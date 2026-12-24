@@ -1,12 +1,15 @@
 """以独立进程运行命令行，每条命令都相当于重启一次程序。"""
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import unittest
+from pathlib import Path
 
+from agent_general import cli
 from tests.helpers import EXPECTED_REPORT, INSTRUCTION, PROJECT_ROOT, SAMPLE_CSV, TempDirTestCase
 
 
@@ -109,6 +112,33 @@ class CliTest(TempDirTestCase):
             cwd=PROJECT_ROOT, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
         )
         self.assertEqual(self.report_files(), [f"{task_id}.md"])
+
+    @unittest.skipUnless(shutil.which("powershell"), "需要 Windows PowerShell")
+    def test_suggested_commands_keep_arguments_apart_for_unusual_paths(self):
+        # 只检查传参，不访问这些路径。Path 会给共享根目录末尾补上反斜杠。
+        folders = [Path(p) for p in ("\\\\server\\my share", "\\\\server\\it's $x y",
+                                     "\\\\server\\share", "\\\\server\\my share\\sub dir", "D:\\")]
+        echo = self.root / "echo.py"
+        echo.write_text("import json, sys; print(json.dumps(sys.argv[1:]))", encoding="utf-8")
+        python = sys.executable.replace("'", "''")
+        script = self.root / "paste.ps1"
+        script.write_text(
+            "".join(
+                f"& '{python}' '{str(echo).replace(chr(39), chr(39) * 2)}'"
+                f"{cli._command(folder, 'confirm', 'T1').removeprefix(cli._PROGRAM)}\n"
+                for folder in folders
+            ),
+            encoding="utf-8-sig",
+        )
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+            stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=60,
+        )
+        received = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(
+            [(args[0], Path(args[1]), args[2:]) for args in received],
+            [("--data-dir", folder, ["confirm", "T1"]) for folder in folders],
+        )
 
     def test_data_dir_from_environment(self):
         home = self.root / "home"

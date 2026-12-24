@@ -216,6 +216,8 @@ def _command(data_dir: Optional[Path], *words: str) -> str:
 def _powershell_quote(text: str) -> str:
     if re.fullmatch(r"[\w:\\/.-]+", text):
         return text
+    # Windows PowerShell 传参时不处理末尾的反斜杠，它会吞掉结束引号，须写成两个。
+    text += "\\" * (len(text) - len(text.rstrip("\\")))
     if not re.search(r"[$`\"“”„]", text):
         return f'"{text}"'  # cmd 也能识别双引号
     # 单引号内不展开变量。PowerShell 把弯引号也当作单引号，需一并写成两个。
